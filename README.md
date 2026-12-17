@@ -37,7 +37,7 @@ Screenshots use sample data.
 
 ## Test results
 
-Results from the final-year project report, December 2026:
+Results from the final-year project report, December 2026. They were measured on the private development version, which is newer than this copy, so some tests here are out of date and fail:
 
 | Test | Result |
 | --- | --- |
