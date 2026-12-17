@@ -1,0 +1,28 @@
+# Secrets - NEVER commit
+.env
+*.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+dashboard/node_modules/
+
+# Build output
+dashboard/build/
+
+# n8n data (contains credentials)
+n8n_data/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker volumes
+postgres_data/
+
+# Logs
+*.log
+
+# Local pre-change snapshots and deployment credentials
+.local/

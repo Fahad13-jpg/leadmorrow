@@ -1,0 +1,409 @@
+{
+  "name": "4 - Data Cleaning",
+  "nodes": [
+    {
+      "name": "Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "57567835f006b582b80cba7c4af38f15",
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "id": "ddcc47f04d666980506074a10f16aba4",
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Claim Cleaning Batch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "6778506ecac4b74ba4a0795d49797082",
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT value AS lead FROM cleaning_claim($1,50) value",
+        "options": {
+          "queryReplacement": "={{ [String($execution.id)] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "name": "Normalize Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "6b3a7ae06bdc3f0564bfbb23b4eae9f5",
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// An empty claim is an idle queue, never a task.\nconst queueItems=$input.all();\nif(!queueItems.length||queueItems.every(item=>item&&item.json&&Object.keys(item.json).length===0))return [];\nconst normalize=function normalize(raw) {\n  const issues=[];\n  const text=(v,max=255)=>typeof v==='string'||typeof v==='number' ? String(v).normalize('NFKC').replace(/[\\u0000-\\u001f\\u007f]/g,' ').replace(/\\s+/g,' ').trim().slice(0,max)||null : null;\n  const field=(v,max)=>{const s=text(v,max);return s&& !/^(n\\/?a|unknown|not available|none|null|coming soon|test|lorem ipsum|--?|tbd)$/i.test(s)?s:null;};\n  const key=v=>field(v,1000)?.toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,' ').trim()||null;\n  const source=raw.raw_data&&typeof raw.raw_data==='object'?raw.raw_data:{};\n  const countries={pk:'PK',pakistan:'PK',us:'US',usa:'US','united states':'US',gb:'GB',uk:'GB','united kingdom':'GB',ca:'CA',canada:'CA',in:'IN',india:'IN',ae:'AE','united arab emirates':'AE'};\n  const countryText=field(raw.country)||field(source.countryCode)||field(raw.search_country);\n  const country=countries[countryText?.toLowerCase()]||(/^[a-z]{2}$/i.test(countryText||'')?countryText.toUpperCase():null);\n  if(!country)issues.push('country_unknown');\n  const emailInput=field(raw.email);\n  let email=emailInput?.replace(/^mailto:/i,'').trim()||null;\n  if(email){const at=email.lastIndexOf('@');email=email.slice(0,at).toLowerCase()+'@'+email.slice(at+1).toLowerCase();if(email.length>254||! /^[a-z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$/i.test(email)||email.split('@')[0].includes('..')||email.split('@')[1].includes('..')||email.startsWith('.')){issues.push('email_format_invalid');email=null;}}\n  const domain=email?.split('@')[1];\n  const disposable=['tempmail.com','mailinator.com','guerrillamail.com','10minutemail.com','throwaway.email','yopmail.com'].some(d=>domain===d||domain?.endsWith('.'+d));\n  const emailType=!email?'unknown':disposable?'disposable':/^(info|contact|sales|support|admin|hello|office|team|help|enquiries|inquiries)$/.test(email.split('@')[0])?'role_based':'individual_or_other';\n  if(disposable)issues.push('disposable_email');\n  let phone=field(raw.phone,100),extension=null;\n  if(phone){const ext=phone.match(/(?:ext\\.?|x|#)\\s*(\\d{1,8})$/i);if(ext){extension=ext[1];phone=phone.slice(0,ext.index);}phone=phone.replace(/[\\s().-]/g,'');if(phone.startsWith('00'))phone='+'+phone.slice(2);\n    if(!phone.startsWith('+')){\n      if(country==='PK'&&/^0\\d{9,10}$/.test(phone))phone='+92'+phone.slice(1);\n      else if(country==='PK'&&/^92\\d{9,10}$/.test(phone))phone='+'+phone;\n      else if(['US','CA'].includes(country)&&/^\\d{10}$/.test(phone))phone='+1'+phone;\n      else if(['US','CA'].includes(country)&&/^1\\d{10}$/.test(phone))phone='+'+phone;\n      else {issues.push('phone_country_or_format_uncertain');phone=null;}\n    }\n    if(phone&&!/^\\+[1-9]\\d{7,14}$/.test(phone)){issues.push('phone_format_invalid');phone=null;}\n  }\n  const websiteInput=field(raw.website,2000);\n  let website=null;\n  if(websiteInput){let u=websiteInput;if(!/^[a-z][a-z0-9+.-]*:/i.test(u))u='https://'+u;\n    const m=u.match(/^(https?):\\/\\/([a-z0-9.-]+)(?::(\\d{1,5}))?([^\\s]*)$/i);\n    if(m&&/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$/i.test(m[2])&&!m[2].includes('..')&&!m[2].endsWith('.local')&&(!m[3]||Number(m[3])<=65535)){\n      website=m[1].toLowerCase()+'://'+m[2].toLowerCase()+(m[3]?':'+m[3]:'')+(m[4].split('#')[0]||'');\n      if(website.length>255){issues.push('website_too_long');website=null;}\n    }else issues.push('website_format_invalid');\n  }\n  const number=(v,min,max)=>{if(v===null||v===undefined||v===''||typeof v==='boolean')return null;const n=Number(String(v).replace(/,/g,''));return Number.isFinite(n)&&n>=min&&n<=max?n:null;};\n  const company_name=field(raw.company_name),address=field(raw.address,1000),category=field(raw.category,100);\n  const latitude=number(source.location?.lat??source.coordinates?.latitude,-90,90),longitude=number(source.location?.lng??source.coordinates?.longitude,-180,180);\n  const review_count=number(source.reviewsCount??source.reviewCount,0,2147483647);\n  const facebookPage=raw.source==='facebook_pages'&&/^https:\\/\\/www\\.facebook\\.com\\/[A-Za-z0-9._/-]+\\/$/.test(source.facebook_page_url||'');\n  const outcome=!company_name?'review':email&&!disposable||phone?'cleaned':website||facebookPage?'needs_discovery':'review';\n  if(facebookPage&&!email&&!phone&&!website)issues.push('facebook_page_only_contact_unavailable');\n  if(!company_name)issues.push('business_name_missing');if(!email&&!phone)issues.push(website?'contact_discovery_needed':'no_usable_contact');\n  const score=(company_name?15:0)+(email?20:0)+(phone?20:0)+(website?15:0)+(address?15:0)+(country?5:0)+(category?10:0);\n  return {staging_id:raw.id,org_id:raw.org_id,lease_token:raw.cleaning_lease,rule_version:'cleaning-v1',outcome,issues,\n    fields:{company_name,normalized_name:key(company_name),email,email_type:emailType,phone,website,address,city:field(raw.city,100),state:field(raw.state,100),zip_code:field(raw.zip,20),country,category,latitude,longitude,rating:number(source.totalScore??source.rating,0,5),review_count:review_count===null?null:Math.floor(review_count),data_quality_score:score},\n    readiness:{email:email?(disposable?'blocked_disposable':'needs_verification'):'missing',phone:phone?'format_accepted':'missing_or_uncertain',website:website?'format_accepted':'missing_or_invalid'},phone_extension:extension};\n};return $input.all().map((item,index)=>({json:normalize(item.json.lead),pairedItem:{item:index}}));"
+      }
+    },
+    {
+      "name": "Save Cleaning Outcome",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "9ae77b26739128333ac7203ef91dcfa2",
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT cleaning_finish($1::jsonb) AS result",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "name": "status Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "id": "73415ac77a39127417662d2aa0b70ecd",
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "cleaning-status",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadGatheringAuth",
+          "name": "Lead Gathering API"
+        }
+      },
+      "webhookId": "6df7f4c8-705b-409d-b296-8f92912bf959"
+    },
+    {
+      "name": "status Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "897bb5a859d4b479b16554e5ead577ef",
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const q=$input.first().json.query||{};const id=v=>/^[1-9]\\d*$/.test(String(v))&&Number.isSafeInteger(Number(v))?Number(v):null;return {org_id:id(q.org_id),staging_id:id(q.staging_id),job_id:q.job_id===undefined?null:id(q.job_id),invalid:!id(q.org_id)||(q.job_id!==undefined&&!id(q.job_id))};"
+      }
+    },
+    {
+      "name": "Read Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "8867866917043ab4a40fb92b6afcd5b8",
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $3::boolean THEN jsonb_build_object('error','INVALID_REQUEST') WHEN NOT EXISTS(SELECT 1 FROM organizations WHERE id=$1) THEN jsonb_build_object('error','NOT_FOUND') ELSE cleaning_report($1,$2) END AS result",
+        "options": {
+          "queryReplacement": "={{ [$json.org_id,$json.job_id,$json.invalid] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      }
+    },
+    {
+      "name": "status Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "id": "fdf563f55dd124b7e200ccec3d0f7059",
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.result.error === 'INVALID_REQUEST' ? 400 : $json.result.error ? 404 : 200 }}"
+        }
+      }
+    },
+    {
+      "name": "preview Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "id": "c83fe99529093d8041ab1514c1d159f2",
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "cleaning-preview",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadGatheringAuth",
+          "name": "Lead Gathering API"
+        }
+      },
+      "webhookId": "15547a0a-3db6-4fc7-aa12-d05f725e89cf"
+    },
+    {
+      "name": "preview Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "6100d54b47b4934cf1518ad2692a58bb",
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const q=$input.first().json.query||{};const id=v=>/^[1-9]\\d*$/.test(String(v))&&Number.isSafeInteger(Number(v))?Number(v):null;return {org_id:id(q.org_id),staging_id:id(q.staging_id),job_id:q.job_id===undefined?null:id(q.job_id),invalid:!id(q.org_id)||(q.job_id!==undefined&&!id(q.job_id))||!id(q.staging_id)};"
+      }
+    },
+    {
+      "name": "Read Preview Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "e949a2dc92c583b11fc3aef3cbe7e0e4",
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $3::boolean THEN NULL ELSE (SELECT to_jsonb(s) FROM staging_leads s WHERE s.id=$2 AND s.org_id=$1) END AS lead,$3::boolean AS invalid",
+        "options": {
+          "queryReplacement": "={{ [$json.org_id,$json.staging_id,$json.invalid] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      }
+    },
+    {
+      "name": "Preview Normalization",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c304b0bac9d1447269a5cf3f1a6648f7",
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const normalize=function normalize(raw) {\n  const issues=[];\n  const text=(v,max=255)=>typeof v==='string'||typeof v==='number' ? String(v).normalize('NFKC').replace(/[\\u0000-\\u001f\\u007f]/g,' ').replace(/\\s+/g,' ').trim().slice(0,max)||null : null;\n  const field=(v,max)=>{const s=text(v,max);return s&& !/^(n\\/?a|unknown|not available|none|null|coming soon|test|lorem ipsum|--?|tbd)$/i.test(s)?s:null;};\n  const key=v=>field(v,1000)?.toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,' ').trim()||null;\n  const source=raw.raw_data&&typeof raw.raw_data==='object'?raw.raw_data:{};\n  const countries={pk:'PK',pakistan:'PK',us:'US',usa:'US','united states':'US',gb:'GB',uk:'GB','united kingdom':'GB',ca:'CA',canada:'CA',in:'IN',india:'IN',ae:'AE','united arab emirates':'AE'};\n  const countryText=field(raw.country)||field(source.countryCode)||field(raw.search_country);\n  const country=countries[countryText?.toLowerCase()]||(/^[a-z]{2}$/i.test(countryText||'')?countryText.toUpperCase():null);\n  if(!country)issues.push('country_unknown');\n  const emailInput=field(raw.email);\n  let email=emailInput?.replace(/^mailto:/i,'').trim()||null;\n  if(email){const at=email.lastIndexOf('@');email=email.slice(0,at).toLowerCase()+'@'+email.slice(at+1).toLowerCase();if(email.length>254||! /^[a-z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$/i.test(email)||email.split('@')[0].includes('..')||email.split('@')[1].includes('..')||email.startsWith('.')){issues.push('email_format_invalid');email=null;}}\n  const domain=email?.split('@')[1];\n  const disposable=['tempmail.com','mailinator.com','guerrillamail.com','10minutemail.com','throwaway.email','yopmail.com'].some(d=>domain===d||domain?.endsWith('.'+d));\n  const emailType=!email?'unknown':disposable?'disposable':/^(info|contact|sales|support|admin|hello|office|team|help|enquiries|inquiries)$/.test(email.split('@')[0])?'role_based':'individual_or_other';\n  if(disposable)issues.push('disposable_email');\n  let phone=field(raw.phone,100),extension=null;\n  if(phone){const ext=phone.match(/(?:ext\\.?|x|#)\\s*(\\d{1,8})$/i);if(ext){extension=ext[1];phone=phone.slice(0,ext.index);}phone=phone.replace(/[\\s().-]/g,'');if(phone.startsWith('00'))phone='+'+phone.slice(2);\n    if(!phone.startsWith('+')){\n      if(country==='PK'&&/^0\\d{9,10}$/.test(phone))phone='+92'+phone.slice(1);\n      else if(country==='PK'&&/^92\\d{9,10}$/.test(phone))phone='+'+phone;\n      else if(['US','CA'].includes(country)&&/^\\d{10}$/.test(phone))phone='+1'+phone;\n      else if(['US','CA'].includes(country)&&/^1\\d{10}$/.test(phone))phone='+'+phone;\n      else {issues.push('phone_country_or_format_uncertain');phone=null;}\n    }\n    if(phone&&!/^\\+[1-9]\\d{7,14}$/.test(phone)){issues.push('phone_format_invalid');phone=null;}\n  }\n  const websiteInput=field(raw.website,2000);\n  let website=null;\n  if(websiteInput){let u=websiteInput;if(!/^[a-z][a-z0-9+.-]*:/i.test(u))u='https://'+u;\n    const m=u.match(/^(https?):\\/\\/([a-z0-9.-]+)(?::(\\d{1,5}))?([^\\s]*)$/i);\n    if(m&&/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$/i.test(m[2])&&!m[2].includes('..')&&!m[2].endsWith('.local')&&(!m[3]||Number(m[3])<=65535)){\n      website=m[1].toLowerCase()+'://'+m[2].toLowerCase()+(m[3]?':'+m[3]:'')+(m[4].split('#')[0]||'');\n      if(website.length>255){issues.push('website_too_long');website=null;}\n    }else issues.push('website_format_invalid');\n  }\n  const number=(v,min,max)=>{if(v===null||v===undefined||v===''||typeof v==='boolean')return null;const n=Number(String(v).replace(/,/g,''));return Number.isFinite(n)&&n>=min&&n<=max?n:null;};\n  const company_name=field(raw.company_name),address=field(raw.address,1000),category=field(raw.category,100);\n  const latitude=number(source.location?.lat??source.coordinates?.latitude,-90,90),longitude=number(source.location?.lng??source.coordinates?.longitude,-180,180);\n  const review_count=number(source.reviewsCount??source.reviewCount,0,2147483647);\n  const facebookPage=raw.source==='facebook_pages'&&/^https:\\/\\/www\\.facebook\\.com\\/[A-Za-z0-9._/-]+\\/$/.test(source.facebook_page_url||'');\n  const outcome=!company_name?'review':email&&!disposable||phone?'cleaned':website||facebookPage?'needs_discovery':'review';\n  if(facebookPage&&!email&&!phone&&!website)issues.push('facebook_page_only_contact_unavailable');\n  if(!company_name)issues.push('business_name_missing');if(!email&&!phone)issues.push(website?'contact_discovery_needed':'no_usable_contact');\n  const score=(company_name?15:0)+(email?20:0)+(phone?20:0)+(website?15:0)+(address?15:0)+(country?5:0)+(category?10:0);\n  return {staging_id:raw.id,org_id:raw.org_id,lease_token:raw.cleaning_lease,rule_version:'cleaning-v1',outcome,issues,\n    fields:{company_name,normalized_name:key(company_name),email,email_type:emailType,phone,website,address,city:field(raw.city,100),state:field(raw.state,100),zip_code:field(raw.zip,20),country,category,latitude,longitude,rating:number(source.totalScore??source.rating,0,5),review_count:review_count===null?null:Math.floor(review_count),data_quality_score:score},\n    readiness:{email:email?(disposable?'blocked_disposable':'needs_verification'):'missing',phone:phone?'format_accepted':'missing_or_uncertain',website:website?'format_accepted':'missing_or_invalid'},phone_extension:extension};\n};const row=$input.first().json;if(row.invalid)return {result:{error:'INVALID_REQUEST'}};if(!row.lead)return {result:{error:'NOT_FOUND'}};const p=normalize(row.lead);delete p.lease_token;return {result:{preview:true,proposal:p}};"
+      }
+    },
+    {
+      "name": "preview Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "id": "24345d67444b390e3fae2ee2bc8716e6",
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.result.error === 'INVALID_REQUEST' ? 400 : $json.result.error ? 404 : 200 }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Minute": {
+      "main": [
+        [
+          {
+            "node": "Claim Cleaning Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Claim Cleaning Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Cleaning Batch": {
+      "main": [
+        [
+          {
+            "node": "Normalize Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Leads": {
+      "main": [
+        [
+          {
+            "node": "Save Cleaning Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "status Input": {
+      "main": [
+        [
+          {
+            "node": "Read Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Status": {
+      "main": [
+        [
+          {
+            "node": "status Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "status Webhook": {
+      "main": [
+        [
+          {
+            "node": "status Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "preview Input": {
+      "main": [
+        [
+          {
+            "node": "Read Preview Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Preview Lead": {
+      "main": [
+        [
+          {
+            "node": "Preview Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preview Normalization": {
+      "main": [
+        [
+          {
+            "node": "preview Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "preview Webhook": {
+      "main": [
+        [
+          {
+            "node": "preview Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dca663e37726c81a3c935629cd2e11de0f4e015136ab9b3a68a64819241cd7b9"
+  }
+}

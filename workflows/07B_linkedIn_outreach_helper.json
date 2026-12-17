@@ -1,0 +1,338 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        64,
+        0
+      ],
+      "id": "95553ffb-98b9-4057-9f65-eadd754f05ed",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Operator org binding: 0 intentionally disables this local workflow. Never accept org from unauthenticated input.\nSELECT p.org_id,p.id AS plan_id,(d->>'step')::integer AS step\nFROM strategy_plans p\nCROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p.body->'artifacts'->'linkedin_manual'->'steps')='array' THEN p.body->'artifacts'->'linkedin_manual'->'steps' ELSE '[]'::jsonb END) d\nWHERE p.org_id=0 AND CASE WHEN coalesce(d->>'step','') ~ '^([1-9]|10)$' THEN outreach_linkedin_gate(p.org_id,p.id,(d->>'step')::integer)->>'allowed'='true' ELSE false END\nAND NOT EXISTS(SELECT 1 FROM outreach_activities a WHERE a.org_id=p.org_id AND a.dispatch_metadata->>'plan_id'=p.id::text AND a.dispatch_metadata->>'step'=d->>'step')\nORDER BY p.created_at,p.id LIMIT 30",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        304,
+        0
+      ],
+      "id": "98cdc2c4-ecfe-4bff-a0e8-5611714b502b",
+      "name": "Get LinkedIn-Ready Leads",
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f1078d7f-2f24-4a06-863c-13ddfe1a0633",
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        544,
+        0
+      ],
+      "id": "cfaf0d78-a11d-4749-a6f3-d49ce3696bde",
+      "name": "Any LinkedIn Outreach?"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().flatMap((item,index)=>{const x=item.json;if(!Number.isSafeInteger(x.org_id)||x.org_id<=0||!/^([1-9]|10)$/.test(String(x.step))||!/^\\d+$/.test(String(x.plan_id)))return [];return [{json:{org_id:x.org_id,plan_id:String(x.plan_id),step:x.step,connection_note_status:'ok'},pairedItem:{item:index}}];});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        832,
+        -96
+      ],
+      "id": "e36928fa-422f-471e-8511-2178bdf0e446",
+      "name": "Format LinkedIn Actions"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "72458195-2072-4744-88f9-40169d094360",
+              "leftValue": "={{ $json.connection_note_status }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        -96
+      ],
+      "id": "5fa0a434-6722-4a60-900b-615a6694593f",
+      "name": "Valid Message Length?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT outreach_linkedin_prepare('{{ JSON.stringify({org_id:$json.org_id,plan_id:$json.plan_id,step:$json.step}).replace(/'/g, \"''\") }}'::jsonb) AS result",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1248,
+        -192
+      ],
+      "id": "4dc106c2-443d-428a-9a7e-e00e099c55d4",
+      "name": "Insert LinkedIn Task",
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT outreach_linkedin_queue('{{ JSON.stringify({org_id:$('Format LinkedIn Actions').item.json.org_id}).replace(/'/g, \"''\") }}'::jsonb) AS result",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1488,
+        -192
+      ],
+      "id": "7863fdff-dac6-4274-acf7-1bdbbe6c3250",
+      "name": "Mark LinkedIn Ready",
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:{reason:'approved_linkedin_content_required',manual_only:true,execution_authorized:false}};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        16
+      ],
+      "id": "1af04d6d-f72e-498d-98ea-0c3263a34654",
+      "name": "Log Warning - Message Too Long"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jsonb_build_object('manual_only',true,'reason','approved_linkedin_content_required','execution_authorized',false) AS result",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1488,
+        16
+      ],
+      "id": "7dabee1c-ca42-43a2-a87c-deb4d5abe34c",
+      "name": "Mark Needs Review",
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "content": "## 💼LinkedIn Outreach Helper\n\n**Purpose**\nPrepares LinkedIn outreach messages for leads that have a LinkedIn URL. Since LinkedIn cannot be automated, this workflow saves ready-to-send messages into a queue for manual sending.\n\n**How it works**\nRuns every **2 hours** → finds leads with LinkedIn URLs → formats connection request note and follow-up message → checks message length → saves to `linkedin_outreach_queue` for manual action.\n\n**Key Rules**\n- LinkedIn connection notes have a **300 character limit**\n- Messages exceeding limit are flagged as `needs_review`\n- You must **manually send** these on LinkedIn yourself\n- Max **20–30 connection requests per day** on LinkedIn",
+        "height": 608,
+        "width": 288
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        64,
+        -640
+      ],
+      "typeVersion": 1,
+      "id": "76d0ae9f-70bc-4861-b8c7-588e924cc315",
+      "name": "Sticky Note"
+    },
+    {
+      "id": "linkedin-manual-v1-corrections",
+      "name": "Manual LinkedIn corrections - current scope",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -640
+      ],
+      "parameters": {
+        "width": 740,
+        "height": 460,
+        "content": "CURRENT LOCAL VERSION — requires unapplied migration 045. Disabled org binding=0; workflow inactive. The old sticky note is preserved as history. Its 300-character rule and 20–30 daily advice are superseded: notes default to 200 characters; no guaranteed safe invitation quota. Person profiles only; company pages are research context.\n\nApproved strategy_v2 artifacts are prepared before hashing/approval, with LINKEDIN_MANUAL_ENABLED operator opt-in. No API sending, LinkedIn login/cookies, clicking, inbox scraping or extra AI calls. Copying is not sending. Task events and replies are customer-reported, never provider-verified. Schedule prepares bounded tasks only; Flutter will read the queue and show reminders.\n\nExisting graph and notes retained. All storage is org-scoped outreach_activities JSON, unique per approved plan/step, ON CONFLICT DO NOTHING. Every task/action rechecks approval/hash/evidence and stops; durable stop events remain recordable for stale plans. Never silently edit approved content or restart an expired connection request.\n\nBackend adapter is local and requires trusted org/member authentication; no new public endpoint. Flutter login mapping remains pending. Changing target or outgoing content requires a new reviewed plan. Conversation/booking/calling stages unchanged."
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get LinkedIn-Ready Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get LinkedIn-Ready Leads": {
+      "main": [
+        [
+          {
+            "node": "Any LinkedIn Outreach?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any LinkedIn Outreach?": {
+      "main": [
+        [
+          {
+            "node": "Format LinkedIn Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format LinkedIn Actions": {
+      "main": [
+        [
+          {
+            "node": "Valid Message Length?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Message Length?": {
+      "main": [
+        [
+          {
+            "node": "Insert LinkedIn Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Warning - Message Too Long",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert LinkedIn Task": {
+      "main": [
+        [
+          {
+            "node": "Mark LinkedIn Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark LinkedIn Ready": {
+      "main": [
+        []
+      ]
+    },
+    "Log Warning - Message Too Long": {
+      "main": [
+        [
+          {
+            "node": "Mark Needs Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dca663e37726c81a3c935629cd2e11de0f4e015136ab9b3a68a64819241cd7b9"
+  },
+  "active": false,
+  "settings": {
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
+}

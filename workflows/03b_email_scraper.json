@@ -1,0 +1,432 @@
+{
+  "name": "3B - Contact Discovery (Source First)",
+  "nodes": [
+    {
+      "name": "Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "2602b2b16112ab9fc9dcc3d0767d48d8",
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "id": "015992bb6aa47797c30e34ec19d2a375",
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Claim Tasks",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "b844eaf2e21a4a502277f464cbd5fded",
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT value AS task FROM contact_claim('discovery',3) value",
+        "options": {
+          "queryReplacement": "={{ [] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "name": "Validate Worker Arguments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "1fc369b9bd88dff3226d45c5e74a79f9",
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// An empty claim is an idle queue, never a task.\nconst queueItems=$input.all();\nif(!queueItems.length||queueItems.every(item=>item&&item.json&&Object.keys(item.json).length===0))return [];\nreturn $input.all().map((item,index)=>{const t=item.json.task;if(!/^\\d+$/.test(String(t.id))||!/^[a-f0-9]{32}$/.test(t.lease))throw Error('Invalid task lease');return {json:t,pairedItem:{item:index}};});"
+      }
+    },
+    {
+      "name": "Run Contact Worker",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "id": "f71ad292d4594036e450d4a71fe13f42",
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "executeOnce": false,
+        "command": "={{ 'node /home/node/.n8n/contact-stage/worker.cjs ' + $json.id + ' ' + $json.lease }}"
+      },
+      "notes": "Qualify business contacts, recover saved records, reuse scoped caches, then crawl if needed. Weak/unrelated emails do not stop discovery. Queue a known Facebook page for workflow 03c when unresolved. Paid lookups are opt-in; evidence and source snapshots protect identity. No outreach.",
+      "notesInFlow": true
+    },
+    {
+      "name": "Parse Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "7469cb73b1246e0e01472a7a1c4cb86b",
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r=JSON.parse($json.stdout);const t=$('Validate Worker Arguments').item.json;if(String(r.id)!==String(t.id)||r.lease!==t.lease)throw Error('Result identity mismatch');return r;"
+      }
+    },
+    {
+      "name": "Save Outcome",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "a020773b0299532667eadf2c051845bd",
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT contact_finish($1::jsonb) AS result",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      }
+    },
+    {
+      "name": "Contact Status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "id": "d72e1a74de1fa7422bf3dfafee80857a",
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "contact-status",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadGatheringAuth",
+          "name": "Lead Gathering API"
+        }
+      },
+      "webhookId": "b4fac262-8194-4d90-81e6-1901ff1057ff"
+    },
+    {
+      "name": "Validate Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "1731cb844275a39661fd8cc992f0fefd",
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const q=$input.first().json.query||{};return {org_id:/^[1-9]\\d*$/.test(String(q.org_id))&&Number.isSafeInteger(Number(q.org_id))?Number(q.org_id):null};"
+      }
+    },
+    {
+      "name": "Read Contact Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "044d58fd45c7475a49d6986f34973c1a",
+      "position": [
+        2160,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::integer IS NULL THEN jsonb_build_object('error','INVALID_REQUEST') WHEN NOT EXISTS(SELECT 1 FROM organizations WHERE id=$1) THEN jsonb_build_object('error','NOT_FOUND') ELSE contact_report($1) END AS result",
+        "options": {
+          "queryReplacement": "={{ [$json.org_id] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      }
+    },
+    {
+      "name": "Status Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "id": "2bbf4efc8b61e610d72d700147c7d98e",
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.result.error==='INVALID_REQUEST'?400:$json.result.error?404:200 }}"
+        }
+      }
+    },
+    {
+      "name": "Lead Contact Evidence",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "id": "5da8aa40a1a79f634e99b3bb91be3206",
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "contact-lead",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadGatheringAuth",
+          "name": "Lead Gathering API"
+        }
+      },
+      "webhookId": "0734ffe2-11a0-4009-91b9-93090a33717e"
+    },
+    {
+      "name": "Validate Lead Evidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "6b0902c33b6115c965ef7065fdf115fa",
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const q=$input.first().json.query||{};const valid=v=>/^[1-9]\\d*$/.test(String(v))&&Number.isSafeInteger(Number(v));return {org_id:valid(q.org_id)?Number(q.org_id):null,lead_id:valid(q.lead_id)?Number(q.lead_id):null};"
+      }
+    },
+    {
+      "name": "Read Lead Evidence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "id": "c52277de41e180f8b6f0c216b9f0df12",
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::integer IS NULL OR $2::integer IS NULL THEN jsonb_build_object('error','INVALID_REQUEST') ELSE coalesce(contact_lead_report($1,$2),jsonb_build_object('error','NOT_FOUND')) END AS result",
+        "options": {
+          "queryReplacement": "={{ [$json.org_id,$json.lead_id] }}",
+          "queryBatching": "independently"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Scc3yxojKZkvXpOL",
+          "name": "Lead Database"
+        }
+      }
+    },
+    {
+      "name": "Lead Evidence Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "id": "df6f643b57bd4286eff12a96d165b6f0",
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.result.error==='INVALID_REQUEST'?400:$json.result.error?404:200 }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Minute": {
+      "main": [
+        [
+          {
+            "node": "Claim Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Claim Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Tasks": {
+      "main": [
+        [
+          {
+            "node": "Validate Worker Arguments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Worker Arguments": {
+      "main": [
+        [
+          {
+            "node": "Run Contact Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Contact Worker": {
+      "main": [
+        [
+          {
+            "node": "Parse Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Result": {
+      "main": [
+        [
+          {
+            "node": "Save Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact Status": {
+      "main": [
+        [
+          {
+            "node": "Validate Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Status": {
+      "main": [
+        [
+          {
+            "node": "Read Contact Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Contact Status": {
+      "main": [
+        [
+          {
+            "node": "Status Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Contact Evidence": {
+      "main": [
+        [
+          {
+            "node": "Validate Lead Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Lead Evidence": {
+      "main": [
+        [
+          {
+            "node": "Read Lead Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead Evidence": {
+      "main": [
+        [
+          {
+            "node": "Lead Evidence Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "meta": {
+    "instanceId": "dca663e37726c81a3c935629cd2e11de0f4e015136ab9b3a68a64819241cd7b9"
+  }
+}
